@@ -1,0 +1,172 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Chat API 测试页面</title>
+    <style>
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+            margin: 0;
+            padding: 40px;
+            background-color: #f7f7f7;
+            color: #333;
+        }
+        .container {
+            max-width: 800px;
+            margin: 0 auto;
+            background-color: #fff;
+            padding: 30px;
+            border-radius: 8px;
+            box-shadow: 0 4px 12px rgba(0,0,0,0.1);
+        }
+        h1 {
+            font-size: 24px;
+            margin-top: 0;
+        }
+        #chat-form {
+            display: flex;
+            gap: 10px;
+            margin-bottom: 20px;
+        }
+        #query-input {
+            flex-grow: 1;
+            padding: 10px 15px;
+            border: 1px solid #ddd;
+            border-radius: 4px;
+            font-size: 16px;
+        }
+        #submit-btn {
+            padding: 10px 20px;
+            border: none;
+            background-color: #007bff;
+            color: white;
+            border-radius: 4px;
+            font-size: 16px;
+            cursor: pointer;
+        }
+        #submit-btn:disabled {
+            background-color: #a0cfff;
+            cursor: not-allowed;
+        }
+        #response-area {
+            background-color: #f0f0f0;
+            padding: 20px;
+            border-radius: 4px;
+            min-height: 100px;
+            white-space: pre-wrap;
+            word-wrap: break-word;
+            font-family: "Courier New", Courier, monospace;
+            line-height: 1.6;
+        }
+        #status-area {
+            margin-top: 15px;
+            font-style: italic;
+            color: #666;
+        }
+    </style>
+</head>
+<body>
+
+<div class="container">
+    <h1>流式对话 & 工具调用测试</h1>
+    <form id="chat-form">
+        <input type="text" id="query-input" placeholder="输入你的问题..." autocomplete="off">
+        <button type="submit" id="submit-btn">发送</button>
+    </form>
+    <h3>AI 回复:</h3>
+    <pre id="response-area"></pre>
+    <div id="status-area"></div>
+</div>
+
+<script>
+    const form = document.getElementById('chat-form');
+    const input = document.getElementById('query-input');
+    const submitBtn = document.getElementById('submit-btn');
+    const responseArea = document.getElementById('response-area');
+    const statusArea = document.getElementById('status-area');
+
+    form.addEventListener('submit', async function(event) {
+        event.preventDefault();
+        const query = input.value;
+        if (!query) return;
+
+        // 禁用输入和按钮
+        submitBtn.disabled = true;
+        input.disabled = true;
+        responseArea.textContent = '';
+        statusArea.textContent = '正在连接服务器...';
+
+        try {
+            const response = await fetch('/chat', {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json'
+                },
+                body: JSON.stringify({ query: query })
+            });
+
+            if (!response.ok) {
+                throw new Error(`HTTP 错误! 状态: ${response.status}`);
+            }
+
+            const reader = response.body.getReader();
+            const decoder = new TextDecoder();
+
+            // 持续读取数据流
+            while (true) {
+                const { done, value } = await reader.read();
+                if (done) {
+                    statusArea.textContent = '对话完成。';
+                    break;
+                }
+
+                // 将 Uint8Array 解码为字符串
+                const chunk = decoder.decode(value, { stream: true });
+
+                // SSE 格式可能会在一个 chunk 中包含多条消息，用 '\n\n' 分割
+                const lines = chunk.split('\n\n').filter(line => line.trim() !== '');
+
+                for (const line of lines) {
+                    // 去掉 "data: " 前缀
+                    if (line.startsWith('data: ')) {
+                        const jsonData = line.substring(6);
+                        try {
+                            const data = JSON.parse(jsonData);
+
+                            // 根据数据内容更新页面
+                            if (data.content) {
+                                responseArea.textContent += data.content;
+                            } else if (data.status) {
+                                if (data.status === 'tool_call_started') {
+                                    statusArea.textContent = '模型决定调用工具...';
+                                } else if (data.status === 'executing_tool') {
+                                    statusArea.textContent = `正在执行工具: ${data.name}(${JSON.stringify(data.args)})`;
+                                } else if (data.status === 'done') {
+                                    statusArea.textContent = '对话完成。';
+                                }
+                            } else if (data.error) {
+                                statusArea.textContent = `错误: ${data.error}`;
+                            }
+
+                        } catch (e) {
+                            console.error('解析 JSON 失败:', jsonData, e);
+                        }
+                    }
+                }
+            }
+
+        } catch (error) {
+            statusArea.textContent = `请求失败: ${error.message}`;
+            console.error('Fetch 错误:', error);
+        } finally {
+            // 重新启用输入和按钮
+            submitBtn.disabled = false;
+            input.disabled = false;
+            input.focus();
+        }
+    });
+</script>
+
+</body>
+</html>
